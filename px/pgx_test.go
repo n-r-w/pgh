@@ -67,7 +67,7 @@ func Test_InsertSplit_SendBatch(t *testing.T) {
 			batchResultMock.EXPECT().Close().DoAndReturn(
 				func() error {
 					processedCount++
-					return nil
+					return runBatchCallbacks(batch, batchResultMock)
 				})
 
 			processedBatch += batch.Len()
@@ -124,7 +124,7 @@ func Test_InsertSplit(t *testing.T) {
 			batchResultMock.EXPECT().Close().DoAndReturn(
 				func() error {
 					processedCount++
-					return nil
+					return runBatchCallbacks(batch, batchResultMock)
 				})
 
 			processedBatch += batch.Len()
@@ -288,14 +288,16 @@ func Test_ExecSplit(t *testing.T) {
 
 	batchResultMock := NewMockBatchResults(mc)
 	batchResultMock.EXPECT().Exec().Return(pgconn.NewCommandTag("1"), nil).Times(6)
-	batchResultMock.EXPECT().Close().Return(nil).Times(4)
 
 	batchMock := NewMockIBatcher(mc)
 	batchLen := 0
 	batchMock.EXPECT().SendBatch(ctx, gomock.Any()).DoAndReturn(
-		func(_ context.Context, batch *pgx.Batch) (pgx.BatchResults, error) {
+		func(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
 			batchLen += batch.Len()
-			return batchResultMock, nil
+			batchResultMock.EXPECT().Close().DoAndReturn(func() error {
+				return runBatchCallbacks(batch, batchResultMock)
+			})
+			return batchResultMock
 		},
 	).Times(4)
 
@@ -394,16 +396,12 @@ func TestExecBatch(t *testing.T) {
 	querier := NewMockIBatcher(mc)
 
 	querier.EXPECT().SendBatch(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ *pgx.Batch) pgx.BatchResults {
+		func(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
 			batchResultMock := NewMockBatchResults(mc)
-			batchResultMock.EXPECT().Exec().DoAndReturn(
-				func() (pgconn.CommandTag, error) {
-					return pgconn.NewCommandTag("3"), nil
-				}).Times(3)
-			batchResultMock.EXPECT().Close().DoAndReturn(
-				func() error {
-					return nil
-				})
+			batchResultMock.EXPECT().Exec().Return(pgconn.NewCommandTag("3"), nil).Times(3)
+			batchResultMock.EXPECT().Close().DoAndReturn(func() error {
+				return runBatchCallbacks(batch, batchResultMock)
+			})
 
 			return batchResultMock
 		})
@@ -414,6 +412,20 @@ func TestExecBatch(t *testing.T) {
 		pgh.Builder().Insert("users").Columns("name", "age").Values("Bob", 20),
 	}
 
-	_, err := ExecBatch(ctx, queries, querier)
+	rowsAffected, err := ExecBatch(ctx, queries, querier)
 	require.NoError(t, err)
+	require.EqualValues(t, 9, rowsAffected)
+}
+
+// runBatchCallbacks simulates how pgx runs unconsumed callbacks when closing a batch.
+func runBatchCallbacks(batch *pgx.Batch, results pgx.BatchResults) error {
+	for _, query := range batch.QueuedQueries {
+		if query.Fn == nil {
+			continue
+		}
+		if err := query.Fn(results); err != nil {
+			return err
+		}
+	}
+	return nil
 }

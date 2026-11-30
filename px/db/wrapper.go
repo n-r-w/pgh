@@ -234,6 +234,11 @@ func (r errorBatchResults) Close() error {
 	return r.err
 }
 
+// Tx returns nil because the batch was never sent.
+func (r errorBatchResults) Tx() pgx.Tx {
+	return nil
+}
+
 // logQueryHelper performs query logging and calls f.
 func (i *Wrapper) logQueryHelper(ctx context.Context, command, query string, args []any, f func() error) {
 	if !i.logQueries {

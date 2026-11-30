@@ -113,3 +113,8 @@ func (e errBatchResults) QueryRow() pgx.Row {
 func (e errBatchResults) Close() error {
 	return e.err
 }
+
+// Tx returns nil because the batch was never sent.
+func (e errBatchResults) Tx() pgx.Tx {
+	return nil
+}

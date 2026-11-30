@@ -270,8 +270,10 @@ func TestRunPinnedSession_EndedContextAndWrappersStayEnded(t *testing.T) {
 	require.ErrorIs(t, err, ErrPinnedSessionClosed)
 	require.ErrorIs(t, database.Connection(savedCtx).QueryRow(savedCtx, "select 1").Scan(new(int)), ErrPinnedSessionClosed)
 	batchRequest := &pgx.Batch{}
+	batchRequest.BeginTx(pgx.TxOptions{})
 	batchRequest.Queue("select 1")
 	batch := database.Connection(savedCtx).SendBatch(savedCtx, batchRequest)
+	require.Nil(t, batch.Tx())
 	require.ErrorIs(t, batch.Close(), ErrPinnedSessionClosed)
 	require.ErrorIs(t, tm.Begin(savedCtx, func(context.Context) error { return nil }), ErrPinnedSessionClosed)
 	require.Equal(t, acquireCount, pool.Stat().AcquireCount())

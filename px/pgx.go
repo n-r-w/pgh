@@ -151,38 +151,46 @@ func InsertSplitPlain(
 	return SendBatch(ctx, tx, &batch)
 }
 
-// SendBatch executes a batch of queries with error checking. tx can be either pgx.Tx or pg_types.Pool.
-func SendBatch(ctx context.Context, tx IBatcher, batch *pgx.Batch) (rowsAffected int64, err error) {
+// SendBatch executes a batch and its pgx callbacks, returning the affected-row count only for commands without callbacks.
+// Use IBatcher.SendBatch directly for batches that start a transaction with pgx.Batch.BeginTx.
+func SendBatch(ctx context.Context, tx IBatcher, batch *pgx.Batch) (int64, error) {
 	if batch.Len() == 0 {
 		return 0, nil
 	}
 
-	br := tx.SendBatch(ctx, batch)
-	defer func() { _ = br.Close() }()
-	for i := range batch.Len() {
-		tag, execErr := br.Exec()
-		if execErr != nil {
-			return 0, fmt.Errorf("pgx.SendBatch exec at index %d: %w", i, execErr)
-		}
+	var rowsAffected int64
+	countRows := func(tag pgconn.CommandTag) error {
 		rowsAffected += tag.RowsAffected()
+		return nil
+	}
+	for _, query := range batch.QueuedQueries {
+		if query.Fn == nil {
+			query.Exec(countRows)
+		}
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return 0, fmt.Errorf("pgx.SendBatch: %w", err)
 	}
 	return rowsAffected, nil
 }
 
-// SendBatchQuery executes a batch of queries with error checking.
-// tx can be either pgx.Tx or pg_types.Pool.
-// Returns query results as a single slice.
-func SendBatchQuery[T any](ctx context.Context, tx IBatcher, batch *pgx.Batch, dst *[]T) error {
+// SendBatchQuery appends the batch results to dst and returns any error from reading or closing the batch.
+// Use IBatcher.SendBatch directly for batches that start a transaction with pgx.Batch.BeginTx.
+func SendBatchQuery[T any](ctx context.Context, tx IBatcher, batch *pgx.Batch, dst *[]T) (err error) {
 	if batch.Len() == 0 {
 		return nil
 	}
 
 	br := tx.SendBatch(ctx, batch)
-	defer func() { _ = br.Close() }()
+	defer func() {
+		if closeErr := br.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("pgx.SendBatchQuery close: %w", closeErr)
+		}
+	}()
 	for i := range batch.Len() {
-		rows, err := br.Query()
-		if err != nil {
-			return fmt.Errorf("pgx.SendBatchQuery query at index %d: %w", i, err)
+		rows, queryErr := br.Query()
+		if queryErr != nil {
+			return fmt.Errorf("pgx.SendBatchQuery query at index %d: %w", i, queryErr)
 		}
 
 		var dstBatch []T
